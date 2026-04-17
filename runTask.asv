@@ -1,0 +1,181 @@
+clearvars;
+
+taskStruct = struct();
+taskStruct.GAIN_TRIAL =  1;
+taskStruct.LOSS_TRIAL = -1;
+taskStruct.MAX_RT     =  5;
+taskStruct.FB_DURATION        = 1.0;  % normal feedback
+taskStruct.TOO_SLOW_DURATION  = 3.0;  % too-slow screen
+taskStruct.WAIT_UNTIL_RESPONSE = true;   % <- no timeout; keep stimuli up until response
+% Cursor flash durations (s)
+taskStruct.CURSOR_FLASH_TRAIN = 0.15;   % training
+taskStruct.CURSOR_FLASH_TEST  = 0.50;   % test (make this longer)
+
+% Colors (counterbalanced)
+color_1 = [255, 255, 30];
+color_2 = [50, 50, 255];
+if rand > 0.5
+    taskStruct.GAIN_COLOR = color_1;
+    taskStruct.LOSS_COLOR = color_2;
+else
+    taskStruct.GAIN_COLOR = color_2;
+    taskStruct.LOSS_COLOR = color_1;
+end
+
+% --- lighter versions for the background/context band ---
+lighten = @(rgb,f) round((1-f).*double(rgb) + f*255);  % mix toward white by factor f
+
+taskStruct.CONTEXT_LIGHTEN = 0.60;   % 0 = original, 1 = white (tweak to taste)
+taskStruct.GAIN_COLOR_BG = lighten(taskStruct.GAIN_COLOR, taskStruct.CONTEXT_LIGHTEN);
+taskStruct.LOSS_COLOR_BG = lighten(taskStruct.LOSS_COLOR, taskStruct.CONTEXT_LIGHTEN);
+
+% ====== Build the 3 training and 1 test blocks ======
+subjectKey = 'P001';   % <-- set per participant (string or number)
+[rewardPairs, lossPairs, rowOrder] = subjectPairings(subjectKey);
+
+% Assign the 80/20 vs 60/40 rows to the two pairs (possibly swapped by rowOrder)
+baseRewardProbs = [0.80 0.20; 0.60 0.40];
+baseLossProbs   = [0.80 0.20; 0.60 0.40];   % probability of LOSS in loss block
+rewardProbs = baseRewardProbs(rowOrder, :);
+lossProbs   = baseLossProbs(rowOrder, :);
+
+% Palminteri counts: 24×(×2) = 48 per pair
+countPerPair = 48;
+
+% ====== Build training blocks (jittered across participants) ======
+gainTrialsA = buildBlockFromPairs(rewardPairs, countPerPair, rewardProbs, false);
+gainTrialsA.trialType = repmat(taskStruct.GAIN_TRIAL, height(gainTrialsA), 1);
+gainTrialsA.isTrain   = ones(height(gainTrialsA),1);
+
+lossTrialsB = buildBlockFromPairs(lossPairs, countPerPair, lossProbs, true);
+lossTrialsB.trialType = repmat(taskStruct.LOSS_TRIAL, height(lossTrialsB), 1);
+lossTrialsB.isTrain   = ones(height(lossTrialsB),1);
+
+% Mixed: combine and shuffle (panels/band still shown because isTrain==1)
+mixedTrialsC = [gainTrialsA; lossTrialsB];
+mixedTrialsC = mixedTrialsC(randperm(height(mixedTrialsC)), :);
+mixedTrialsC.isTrain = ones(height(mixedTrialsC),1);
+
+% Use all training pairs (reward + loss) as the source for test pairs
+taskStruct.trainTrials = [gainTrialsA; lossTrialsB];
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+% ====== IO ======
+ioStruct = initIO();
+
+% ====== Block A: Reward-only ======
+run_instructions(ioStruct, fullfile('.', 'images', 'instructions_train'), @buildInstRespMap);
+
+tokenSum = 0;   % running tally starts here (or carry across blocks if you prefer)
+
+for tI = 1:height(gainTrialsA)
+    trial = showTrial(taskStruct, ioStruct, gainTrialsA(tI,:));
+    tokenSum = tokenSum + trial.tokenDelta;
+    trial.tokenSumAfter = tokenSum;                             % store
+    gainTrialsA = assignTrialRow(gainTrialsA, tI, trial);       % write back into the table
+
+    % (Optional) small on-screen scoreboard:
+    % drawScore(ioStruct, tokenSum);
+end
+
+% ====== Block B: Loss-only ======
+run_instructions(ioStruct, fullfile('.', 'images', 'instructions_loss'), @buildPromptSpaceRespMap);
+
+for tI = 1:height(lossTrialsB)
+    trial = showTrial(taskStruct, ioStruct, lossTrialsB(tI,:));
+    tokenSum = tokenSum + trial.tokenDelta;
+    trial.tokenSumAfter = tokenSum;
+    lossTrialsB = assignTrialRow(lossTrialsB, tI, trial);
+end
+
+% ====== Block C: Mixed ======
+run_instructions(ioStruct, fullfile('.', 'images', 'instructions_mixed'), @buildPromptSpaceRespMap);
+
+for tI = 1:height(mixedTrialsC)
+    trial = showTrial(taskStruct, ioStruct, mixedTrialsC(tI,:));
+    tokenSum = tokenSum + trial.tokenDelta;
+    trial.tokenSumAfter = tokenSum;
+    mixedTrialsC = assignTrialRow(mixedTrialsC, tI, trial);
+end
+
+% ===== Build test from ALL unordered pairs (Palminteri-style) =====
+taskStruct.numTestPairReps = 4;  % 1 → exactly 28 trials when you have 8 stimuli
+taskStruct.trainTrials = [gainTrialsA; lossTrialsB];  % source set for unique IDs
+
+testTrials = buildTestTrialsAllPairs(taskStruct.trainTrials, taskStruct.numTestPairReps);
+taskStruct.testTrials = testTrials;
+
+run_instructions(ioStruct, fullfile('.', 'images', 'instructions_test'), @buildInstTestRespMap);
+
+% ===== Run TEST (no token accumulation) =====
+for tI = 1:height(taskStruct.testTrials)
+    trial = showTrial(taskStruct, ioStruct, taskStruct.testTrials(tI,:));
+    taskStruct.testTrials = assignTrialRow(taskStruct.testTrials, tI, trial);  % update whole table
+end
+
+% ====== Final token summary screen ======
+showTokenSummary(ioStruct, tokenSum, 'Congratulations! You have finished the picture game.\n\nPlease do let the experimenter know. Great work!');
+
+% Save if you want:
+results = struct('gain', gainTrialsA, 'loss', lossTrialsB, 'mixed', mixedTrialsC, 'finalTokenSum', tokenSum);
+save('RL_results.mat', 'results');
+
+ListenChar(0); ShowCursor(); sca;
+
+
+function T = assignTrialRow(T, i, trialRow)
+% Ensure T has all variables that trialRow has, then assign row i.
+
+% Add any missing variables as NaN columns
+missing = setdiff(trialRow.Properties.VariableNames, T.Properties.VariableNames);
+for k = 1:numel(missing)
+    T.(missing{k}) = nan(height(T),1);
+end
+
+% Assign only the variables present in trialRow (names & order aligned)
+vars = trialRow.Properties.VariableNames;
+T(i, vars) = trialRow(:, vars);
+end
+
+function showTokenSummary(ioStruct, tokenSum, header)
+if nargin < 3, header = 'Session complete!'; end
+
+KbName('UnifyKeyNames');
+Screen('FillRect', ioStruct.wPtr, ioStruct.bgColor);
+Screen('TextColor', ioStruct.wPtr, [0 0 0]);  
+
+msg = sprintf('%s\n\nFinal tokens: %d\n\nPress SPACE to finish the experiment.', header, tokenSum);
+DrawFormattedText(ioStruct.wPtr, msg, 'center', 'center');
+
+Screen('Flip', ioStruct.wPtr);
+
+% Wait for SPACE (and debounce)
+RestrictKeysForKbCheck(KbName('space'));
+KbWait(-3, 2);
+KbReleaseWait(-3);
+RestrictKeysForKbCheck([]);
+end
+
