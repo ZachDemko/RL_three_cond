@@ -103,10 +103,12 @@ lossTrialsB.isTrain   = ones(height(lossTrialsB),1);
 % MIXED C1 (with band/panels, still training-style)
 mixedC1_R = buildBlockFromPairs(rewardPairs, nPerPair_mixed, rewardProbs, false);
 mixedC1_L = buildBlockFromPairs(lossPairs,   nPerPair_mixed, lossProbs,   true);
+% Label each half BEFORE concatenating/shuffling so trialType travels with its row
+% (previously trialType was assigned after the shuffle, mislabeling ~50% of trials).
+mixedC1_R.trialType = repmat(taskStruct.GAIN_TRIAL, height(mixedC1_R), 1);
+mixedC1_L.trialType = repmat(taskStruct.LOSS_TRIAL, height(mixedC1_L), 1);
 mixedC1   = [mixedC1_R; mixedC1_L];
 mixedC1   = mixedC1(randperm(height(mixedC1)), :);
-mixedC1.trialType      = [repmat(taskStruct.GAIN_TRIAL, height(mixedC1_R),1); ...
-                          repmat(taskStruct.LOSS_TRIAL, height(mixedC1_L),1)];
 mixedC1.isTrain        = ones(height(mixedC1),1);
 mixedC1.showFeedback   = ones(height(mixedC1),1);
 mixedC1.showContextBand= ones(height(mixedC1),1);
@@ -115,14 +117,23 @@ mixedC1.showPanels     = ones(height(mixedC1),1);
 % MIXED C2 (NO band/panels, still training-style feedback/tokens)
 mixedC2_R = buildBlockFromPairs(rewardPairs, nPerPair_mixed, rewardProbs, false);
 mixedC2_L = buildBlockFromPairs(lossPairs,   nPerPair_mixed, lossProbs,   true);
+% Label each half BEFORE concatenating/shuffling (see C1 above).
+mixedC2_R.trialType = repmat(taskStruct.GAIN_TRIAL, height(mixedC2_R), 1);
+mixedC2_L.trialType = repmat(taskStruct.LOSS_TRIAL, height(mixedC2_L), 1);
 mixedC2   = [mixedC2_R; mixedC2_L];
 mixedC2   = mixedC2(randperm(height(mixedC2)), :);
-mixedC2.trialType      = [repmat(taskStruct.GAIN_TRIAL, height(mixedC2_R),1); ...
-                          repmat(taskStruct.LOSS_TRIAL, height(mixedC2_L),1)];
 mixedC2.isTrain        = ones(height(mixedC2),1);
 mixedC2.showFeedback   = ones(height(mixedC2),1);
 mixedC2.showContextBand= zeros(height(mixedC2),1);   % <— no band
 mixedC2.showPanels     = zeros(height(mixedC2),1);   % <— no “???”
+
+% Safety check: every training trial's trialType must match its stimulus pair
+% (and its outcomes must be on the right scale). Errors out before the
+% participant sees anything if the labels are ever misaligned again.
+assertContextLabels(gainTrialsA, rewardPairs, lossPairs, taskStruct, 'gain');
+assertContextLabels(lossTrialsB, rewardPairs, lossPairs, taskStruct, 'loss');
+assertContextLabels(mixedC1,     rewardPairs, lossPairs, taskStruct, 'mixedC1');
+assertContextLabels(mixedC2,     rewardPairs, lossPairs, taskStruct, 'mixedC2');
 
 % Use all training pairs as source for TEST IDs
 taskStruct.trainTrials = [gainTrialsA; lossTrialsB];
@@ -215,6 +226,25 @@ fprintf('Saved results to:\n  %s\n', outFile);
 ListenChar(0); ShowCursor(); sca;
 
 %% ===== helpers =====
+function assertContextLabels(T, rewardPairs, lossPairs, taskStruct, blockName)
+% Verify trialType agrees with the stimulus pair on every row, and that
+% outcomes are 0/1 for gain pairs and -1/0 for loss pairs.
+    isGainPair = all(ismember(T.stimPairs, rewardPairs(:)), 2);
+    isLossPair = all(ismember(T.stimPairs, lossPairs(:)),   2);
+    ok = (isGainPair & T.trialType == taskStruct.GAIN_TRIAL) | ...
+         (isLossPair & T.trialType == taskStruct.LOSS_TRIAL);
+    if ~all(ok)
+        error('runTask:contextLabel', ...
+              '%s block: %d of %d trials have a trialType that does not match their stimulus pair.', ...
+              blockName, sum(~ok), height(T));
+    end
+    gainOut = T.stimReward(isGainPair, :);
+    lossOut = T.stimReward(isLossPair, :);
+    if any(~ismember(gainOut(:), [0 1])) || any(~ismember(lossOut(:), [-1 0]))
+        error('runTask:outcomeScale', '%s block: outcomes on the wrong scale for their context.', blockName);
+    end
+end
+
 function T = assignTrialRow(T, i, trialRow)
 % Accepts either a struct or a one-row table, aligns fields, and assigns row i.
     if isstruct(trialRow)

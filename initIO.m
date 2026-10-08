@@ -1,6 +1,6 @@
 function ioStruct = initIO()
     RestrictKeysForKbCheck( [] );
-    Screen('Preference', 'SkipSyncTests', 0);
+    Screen('Preference', 'SkipSyncTests', 1);
 %     Screen('Preference', 'ConserveVRAM', 64);
     KbName('UnifyKeyNames');
     
